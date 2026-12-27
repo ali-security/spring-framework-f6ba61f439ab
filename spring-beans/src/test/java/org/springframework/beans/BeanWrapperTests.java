@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2021 the original author or authors.
+ * Copyright 2002-2022 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 
 package org.springframework.beans;
 
+import java.security.ProtectionDomain;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
@@ -23,6 +24,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.beans.testfixture.beans.TestBean;
+import org.springframework.core.OverridingClassLoader;
+import org.springframework.core.io.DefaultResourceLoader;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
@@ -105,7 +108,7 @@ class BeanWrapperTests extends AbstractPropertyAccessorTests {
 			.satisfies(ex -> assertThat(ex.getPossibleMatches()).containsExactly("age"));
 	}
 
-	@Test // Can't be shared; there is no such thing as a read-only field
+	@Test  // Can't be shared; there is no such thing as a read-only field
 	void setReadOnlyMapProperty() {
 		TypedReadOnlyMap map = new TypedReadOnlyMap(Collections.singletonMap("key", new TestBean()));
 		TypedReadOnlyMapClient target = new TypedReadOnlyMapClient();
@@ -157,12 +160,63 @@ class BeanWrapperTests extends AbstractPropertyAccessorTests {
 		BeanWrapper accessor = createAccessor(target);
 		accessor.setPropertyValue("name", "a");
 		accessor.setPropertyValue("spouse.name", "b");
+
 		assertThat(target.getName()).isEqualTo("a");
 		assertThat(target.getSpouse().getName()).isEqualTo("b");
 		assertThat(accessor.getPropertyValue("name")).isEqualTo("a");
 		assertThat(accessor.getPropertyValue("spouse.name")).isEqualTo("b");
 		assertThat(accessor.getPropertyDescriptor("name").getPropertyType()).isEqualTo(String.class);
 		assertThat(accessor.getPropertyDescriptor("spouse.name").getPropertyType()).isEqualTo(String.class);
+
+		assertThat(accessor.isReadableProperty("class.package")).isFalse();
+		assertThat(accessor.isReadableProperty("class.module")).isFalse();
+		assertThat(accessor.isReadableProperty("class.classLoader")).isFalse();
+		assertThat(accessor.isReadableProperty("class.name")).isTrue();
+		assertThat(accessor.isReadableProperty("class.simpleName")).isTrue();
+		assertThat(accessor.getPropertyValue("class.name")).isEqualTo(TestBean.class.getName());
+		assertThat(accessor.getPropertyValue("class.simpleName")).isEqualTo(TestBean.class.getSimpleName());
+		assertThat(accessor.getPropertyDescriptor("class.name").getPropertyType()).isEqualTo(String.class);
+		assertThat(accessor.getPropertyDescriptor("class.simpleName").getPropertyType()).isEqualTo(String.class);
+
+		accessor = createAccessor(new DefaultResourceLoader());
+
+		assertThat(accessor.isReadableProperty("class.package")).isFalse();
+		assertThat(accessor.isReadableProperty("class.module")).isFalse();
+		assertThat(accessor.isReadableProperty("class.classLoader")).isFalse();
+		assertThat(accessor.isReadableProperty("classLoader")).isTrue();
+		assertThat(accessor.isWritableProperty("classLoader")).isTrue();
+		OverridingClassLoader ocl = new OverridingClassLoader(getClass().getClassLoader());
+		accessor.setPropertyValue("classLoader", ocl);
+		assertThat(accessor.getPropertyValue("classLoader")).isSameAs(ocl);
+	}
+
+	@Test
+	void nestedClassLoaderAccessThroughClassRejected() {
+		BeanWrapper accessor = createAccessor(new TestBean());
+
+		assertThat(accessor.isReadableProperty("class.protectionDomain")).isFalse();
+		assertThat(accessor.isReadableProperty("class.superclass")).isFalse();
+		assertThat(accessor.isReadableProperty("class.module.classLoader")).isFalse();
+		assertThatExceptionOfType(NotWritablePropertyException.class).isThrownBy(() ->
+				accessor.setPropertyValue("class.module.classLoader.defaultAssertionStatus", false));
+		assertThatExceptionOfType(NotWritablePropertyException.class).isThrownBy(() ->
+				accessor.setPropertyValue("class.classLoader.defaultAssertionStatus", false));
+		assertThatExceptionOfType(NotWritablePropertyException.class).isThrownBy(() ->
+				accessor.setPropertyValue("class.superclass.classLoader.defaultAssertionStatus", false));
+	}
+
+	@Test
+	void nestedReadOnlyClassLoaderAccessRejected() {
+		BeanWrapper holderAccessor = createAccessor(new ClassLoaderHolder());
+
+		assertThat(holderAccessor.isReadableProperty("classLoader")).isFalse();
+		assertThat(holderAccessor.isReadableProperty("protectionDomain")).isFalse();
+		assertThat(holderAccessor.isReadableProperty("module.classLoader")).isFalse();
+		assertThat(holderAccessor.isReadableProperty("module.name")).isTrue();
+		assertThatExceptionOfType(NotWritablePropertyException.class).isThrownBy(() ->
+				holderAccessor.setPropertyValue("classLoader.defaultAssertionStatus", false));
+		assertThatExceptionOfType(NotWritablePropertyException.class).isThrownBy(() ->
+				holderAccessor.setPropertyValue("module.classLoader.defaultAssertionStatus", false));
 	}
 
 	@Test
@@ -315,6 +369,42 @@ class BeanWrapperTests extends AbstractPropertyAccessorTests {
 
 		public Optional<TestBean> getObject() {
 			return Optional.ofNullable(this.value);
+		}
+	}
+
+
+	public static class ClassLoaderHolder {
+
+		private final ClassLoader classLoader = new OverridingClassLoader(getClass().getClassLoader());
+
+		public ClassLoader getClassLoader() {
+			return this.classLoader;
+		}
+
+		public ProtectionDomain getProtectionDomain() {
+			return new ProtectionDomain(null, null);
+		}
+
+		public ModuleLike getModule() {
+			return new ModuleLike(this.classLoader);
+		}
+	}
+
+
+	public static class ModuleLike {
+
+		private final ClassLoader classLoader;
+
+		public ModuleLike(ClassLoader classLoader) {
+			this.classLoader = classLoader;
+		}
+
+		public String getName() {
+			return "moduleLike";
+		}
+
+		public ClassLoader getClassLoader() {
+			return this.classLoader;
 		}
 	}
 
