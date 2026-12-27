@@ -37,6 +37,8 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.springframework.beans.BeanWrapper;
 import org.springframework.beans.InvalidPropertyException;
@@ -782,6 +784,27 @@ class DataBinderTests {
 		assertThat(disallowedFields).hasSize(2);
 		assertThat(ObjectUtils.containsElement(disallowedFields, "someMap[key3]")).isTrue();
 		assertThat(ObjectUtils.containsElement(disallowedFields, "someMap[key4]")).isTrue();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"map[key1]x", "map[key1]x.name", "map['key1']x.name", "array[0]x.name", "list[0]x.name"})
+	void testBindingWithDisallowedIndexedFieldsAndTrailingKeyTokens(String field) {
+		IndexedTestBean tb = new IndexedTestBean();
+		TestBean tb0 = tb.getArray()[0];
+		TestBean tb2 = (TestBean) tb.getList().get(0);
+		TestBean tb4 = (TestBean) tb.getMap().get("key1");
+		DataBinder binder = new DataBinder(tb, "tb");
+		binder.setDisallowedFields("map[key1]", "map[key1].name", "array[0].name", "list[0].name");
+
+		MutablePropertyValues pvs = new MutablePropertyValues();
+		pvs.add(field, "hacked");
+
+		assertThatExceptionOfType(InvalidPropertyException.class).isThrownBy(() ->
+				binder.bind(pvs));
+		assertThat(tb.getMap().get("key1")).isSameAs(tb4);
+		assertThat(tb4.getName()).isEqualTo("name4");
+		assertThat(tb0.getName()).isEqualTo("name0");
+		assertThat(tb2.getName()).isEqualTo("name2");
 	}
 
 	/**
